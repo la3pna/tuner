@@ -1,3 +1,7 @@
+# Local tuner calibration
+
+For the new no-service calibration GUI, run `python calibrate_tuner.py` or double-click `Calibrate_tuner.bat` on Windows. See [local calibration instructions](../doc/LOCAL_CALIBRATION.md). The remainder describes the legacy service.
+
 # Tuner TCP Service (Full System)
 
 This package provides a modular TCP service (JSON Lines protocol) that owns a single Focus tuner and a LibreVNA connection.
@@ -39,3 +43,4 @@ python cli_measure.py --tuner tuner1 --freq 2400e6 --pretty
 ## Calibration folder layout
 - `cal/` contains CSV files like `f_2400MHz.csv` (full complex S2P per tuner state)
 - `states.csv` or `states/*.csv` define the (X,Y) state list to sweep during calibration (not included).
+
