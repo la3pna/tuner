@@ -12,7 +12,7 @@ try:
 except ImportError:
     tk = None
 
-from local_calibration import (PRESET_MHZ, DENSITY, Cancelled, characterize,
+from local_calibration import (PRESET_MHZ, STATE_MODES, HISTORICAL_MODE, HISTORICAL_MHZ, Cancelled, characterize,
     frequencies, make_plan, tuner_profile, create_backends)
 from config_loader import load_config
 
@@ -69,10 +69,12 @@ class CalibrationWindow:
         freq.grid(row=4,column=1,columnspan=2,sticky="ew")
         self.controls.append((freq,"normal"))
         preset = ttk.Button(setup,text="Restore frequency preset",command=lambda:self.freq.set(PRESET_MHZ))
-        preset.grid(row=5,column=1,columnspan=2,sticky="w",pady=3)
-        self.controls.append((preset,"normal"))
+        preset.grid(row=5,column=1,sticky="w",pady=3)
+        archived = ttk.Button(setup,text="Archived frequencies",command=self.use_archived)
+        archived.grid(row=5,column=2,sticky="e",pady=3)
+        self.controls += [(preset,"normal"),(archived,"normal")]
         label("State density",6)
-        density = ttk.Combobox(setup,textvariable=self.density,values=(*DENSITY,"Existing CSV"),state="readonly")
+        density = ttk.Combobox(setup,textvariable=self.density,values=STATE_MODES,state="readonly")
         density.grid(row=6,column=1,columnspan=2,sticky="ew")
         self.controls.append((density,"readonly"))
         ttk.Label(setup,textvariable=self.summary,wraplength=405,justify="left").grid(row=7,column=0,columnspan=3,sticky="w",pady=10)
@@ -107,6 +109,10 @@ class CalibrationWindow:
         root.protocol("WM_DELETE_WINDOW",self.close)
         root.after(100,self.poll)
 
+    def use_archived(self):
+        self.freq.set(HISTORICAL_MHZ)
+        self.density.set(HISTORICAL_MODE)
+
     def browse(self):
         path=filedialog.askopenfilename(filetypes=[("JSON configuration","*.json"),("All files","*")])
         if path:
@@ -134,8 +140,10 @@ class CalibrationWindow:
             scpi=cfg["vna"].get("scpi",{})
             self.endpoint.set(f"Tuner: {mode} {ep} | LibreVNA: {scpi.get('host','127.0.0.1')}:{scpi.get('port',19542)}")
             self.summary.set(f"{len(plan)} frequencies • {sum(map(len,plan.values()))} measurements\n"
-                             f"X {limits[0]}–{limits[1]} / Y {limits[2]}–{limits[3]} steps\n"
-                             "Each frequency saves automatically in a new tuner/port/run folder.")
+                             f"X {limits[0]}–{limits[1]} / Y {limits[2]}–{limits[3]} steps\n" +
+                             ("Historical positions are scaled into the current X/Y limits."
+                              if self.density.get() == HISTORICAL_MODE
+                              else "Each frequency saves automatically in a new tuner/port/run folder."))
         except Exception as exc:
             self.summary.set(str(exc))
 
@@ -256,7 +264,7 @@ def main():
     ap.add_argument("--tuner")
     ap.add_argument("--dut-port",type=int,choices=(1,2))
     ap.add_argument("--frequencies",default=PRESET_MHZ,help="MHz, comma-separated")
-    ap.add_argument("--density",choices=(*DENSITY,"Existing CSV"),default="Standard")
+    ap.add_argument("--density",choices=STATE_MODES,default="Standard")
     ap.add_argument("--plan",action="store_true",help="Show state counts without connecting")
     ap.add_argument("--confirm",action="store_true",help="Confirm physical setup and VNA calibration for headless operation")
     args=ap.parse_args()

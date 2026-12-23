@@ -87,3 +87,18 @@ First laboratory validation: use Quick and just 433 MHz, test identification,
 verify motion and a few measured points against the LibreVNA display, then
 inspect the resulting CSV before a longer batch. No physical hardware was
 available for automated development tests.
+
+## Historical states
+
+Use **Archived frequencies** to select the ten original frequency-labeled
+adaptive lists from March 2026 and enable **Historical (scaled)**.
+The files are preserved under `src/states/historical/`, with checksums.
+The original adaptive grids exceed the current per-tuner reference bounds,
+so this optional mode scales each axis into its selected tuner envelope, keeps
+the original traversal order and rejects any duplicate scaled coordinates.
+It does not extend the travel envelope or replay original physical positions.
+No interpolation or substitution of a neighboring frequency is allowed.
+For 432, 434, 1296, 2304 MHz or any other frequency without an exact archived
+adaptive file, use the regular generated modes. The two alternative 1 GHz
+meshes and test mesh are archived but are not automatically selected.
+The regular Standard mode remains unchanged.

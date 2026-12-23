@@ -8,7 +8,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from local_calibration import frequencies, make_plan, characterize, Cancelled
+from local_calibration import frequencies, make_plan, characterize, Cancelled, HISTORICAL_MODE, HISTORICAL_MHZ, read_states
 from calibration_store import CalibrationStore, calibration_filename, CalRow
 
 SRC = Path(__file__).resolve().parents[1]
@@ -64,6 +64,43 @@ class CalibrationTests(unittest.TestCase):
                 self.assertEqual(len(states),len(set(states)))
                 self.assertTrue(all(200<=x<=14550 and 50<=y<=ymax for x,y in states))
         self.assertEqual(len(make_plan(self.config,"tuner2",[433000000])[2][433000000]),157)
+
+    def test_historical_scaled_preserves_count_and_order(self):
+        original = read_states(self.root / "states/historical/states_433MHz_adaptive.csv")
+        fs = frequencies(HISTORICAL_MHZ)
+        for name, ymax in (("tuner1",2920),("tuner2",2980)):
+            _, _, plan, bounds = make_plan(self.config,name,fs,HISTORICAL_MODE)
+            self.assertEqual(sum(map(len,plan.values())),3030)
+            self.assertEqual(len(plan[433000000]),157)
+            self.assertEqual(plan[433000000][0],(200,50))
+            expected = [(round(200 + x*14350/14600),round(50 + y*(ymax-50)/3030)) for x,y in original]
+            self.assertEqual(plan[433000000],expected)
+            for states in plan.values():
+                self.assertEqual(len(states),len(set(states)))
+                self.assertTrue(all(200<=x<=14550 and 50<=y<=ymax for x,y in states))
+        with self.assertRaisesRegex(ValueError,"No archived"):
+            make_plan(self.config,"tuner2",[434000000],HISTORICAL_MODE)
+        with self.assertRaisesRegex(ValueError,"exact archived"):
+            make_plan(self.config,"tuner2",[433250000],HISTORICAL_MODE)
+
+    def test_historical_manifest(self):
+        run=characterize(self.config,"tuner2",2,[433000000],HISTORICAL_MODE,
+                         backend_factory=self.factory)
+        data=json.loads((run/"manifest.json").read_text())
+        source=data["frequencies"]["433000000"]["state_source"]
+        self.assertEqual(source["file"],"states_433MHz_adaptive.csv")
+        self.assertEqual(source["original_bounds"],[0,14600,0,3030])
+        self.assertEqual(source["scaled_bounds"],[200,14550,50,2980])
+        import hashlib
+        self.assertEqual(source["sha256"],hashlib.sha256(
+            (self.root/"states/historical/states_433MHz_adaptive.csv").read_bytes()).hexdigest())
+
+    def test_original_archive_hashes(self):
+        import hashlib
+        archive=SRC/"states/historical"
+        for line in (archive/"SHA256SUMS.txt").read_text().splitlines():
+            sha,name=line.split("  ",1)
+            self.assertEqual(hashlib.sha256((archive/name).read_bytes()).hexdigest(),sha)
 
     def test_complete_and_readback(self):
         events=[]

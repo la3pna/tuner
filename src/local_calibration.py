@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 import math
 import re
@@ -20,6 +21,9 @@ from vna_backend import VnaBackend, VnaConfig
 
 PRESET_MHZ = "432, 433, 434, 868, 1296, 1298, 1420, 2304, 2320, 2400, 3400, 5760"
 DENSITY = {"Quick": (10, 60, 16), "Standard": (20, 45, 24), "Dense": (30, 30, 40)}
+HISTORICAL_MODE = "Historical (scaled)"
+STATE_MODES = (*DENSITY, "Existing CSV", HISTORICAL_MODE)
+HISTORICAL_MHZ = "433, 868, 915, 1000, 1298, 1420, 2320, 2400, 3400, 5760"
 HEADER = ["f_hz", "x_steps", "y_steps", "s11_re", "s11_im", "s21_re", "s21_im",
           "s12_re", "s12_im", "s22_re", "s22_im", "actual_f_hz"]
 
@@ -68,13 +72,41 @@ def read_states(path):
     return list(dict.fromkeys(rows))
 
 
+def historical_path(state_dir, f_hz):
+    hz = exact_hz(f_hz)
+    if hz % 1_000_000:
+        raise ValueError("Historical mode requires an exact archived frequency in MHz")
+    path = state_dir / "historical" / f"states_{hz // 1_000_000}MHz_adaptive.csv"
+    if not path.is_file():
+        raise ValueError(f"No archived adaptive states for {hz / 1e6:g} MHz; use Standard or select archived frequencies")
+    return path
+
+
+def state_bounds(states):
+    return (min(x for x, y in states), max(x for x, y in states),
+            min(y for x, y in states), max(y for x, y in states))
+
+
+def scale_historical(states, limits):
+    """Map old grid into the current reference envelope, preserving traversal order."""
+    ox0, ox1, oy0, oy1 = state_bounds(states)
+    x0, x1, y0, y1 = limits
+    if not (0 <= ox0 < ox1 and 0 <= oy0 < oy1):
+        raise ValueError("Invalid historical state limits")
+    scaled = [(round(x0 + (x-ox0)*(x1-x0)/(ox1-ox0)),
+               round(y0 + (y-oy0)*(y1-y0)/(oy1-oy0))) for x,y in states]
+    if len(set(scaled)) != len(states):
+        raise ValueError("Historical grid would produce duplicate positions after scaling")
+    return scaled
+
+
 def make_plan(config_path, name, freqs, density="Standard"):
+
     cfg = load_config(str(config_path))
     profile = tuner_profile(cfg, name)
     state_dir = path_relative(config_path, cfg.get("paths", {}).get("state_sets_dir", "states"))
     reference = read_states(state_dir / f"states_{name}.csv")
-    xmin, xmax = min(x for x, y in reference), max(x for x, y in reference)
-    ymin, ymax = min(y for x, y in reference), max(y for x, y in reference)
+    xmin, xmax, ymin, ymax = state_bounds(reference)
     if xmin < 0 or ymin < 0 or xmax <= xmin or ymax <= ymin:
         raise ValueError("Invalid reference state limits")
     # Never expand beyond the existing per-tuner reference mesh.
@@ -84,6 +116,9 @@ def make_plan(config_path, name, freqs, density="Standard"):
         f = exact_hz(f)
         if density == "Existing CSV":
             states = reference
+        elif density == HISTORICAL_MODE:
+            states = scale_historical(read_states(historical_path(state_dir, f)),
+                                      (xmin, xmax, ymin, ymax))
         else:
             ny, phase, nx = DENSITY[density]
             rows, _ = generate_state_rows(f / 1e6, xmax_used=xmax, ymax=ymax,
@@ -167,6 +202,16 @@ def characterize(config_path, name, dut_port, freqs, density="Standard", *,
                 "reference_mesh_limits": limits, "tuner_profile": profile, "vna": cfg["vna"],
                 "frequencies": {str(f): {"planned": len(s), "measured": 0, "status": "pending"}
                                 for f, s in plan.items()}}
+    if density == HISTORICAL_MODE:
+        state_dir = path_relative(config_path, cfg.get("paths", {}).get("state_sets_dir", "states"))
+        for f in plan:
+            original = historical_path(state_dir, f)
+            manifest["frequencies"][str(f)]["state_source"] = {
+                "file": original.name,
+                "sha256": hashlib.sha256(original.read_bytes()).hexdigest(),
+                "original_bounds": state_bounds(read_states(original)),
+                "scaled_bounds": limits,
+                "method": "axis-wise linear scaling, nearest integer step"}
     mp = run / "manifest.json"
     write_manifest(mp, manifest)
     notify({"type": "run", "path": str(run)})
