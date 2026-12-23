@@ -2,7 +2,6 @@
 from __future__ import annotations
 import argparse
 from pathlib import Path
-import pandas as pd
 
 def clamp(x, lo, hi):
     return max(lo, min(hi, x))
@@ -36,7 +35,7 @@ def make_x_levels(xmax_used, n_x):
         vals.append(xmax_used)
     return vals
 
-def generate_states(freq_mhz,
+def generate_state_rows(freq_mhz,
                     xmax_used=14600,
                     ymax=3030,
                     step_um=25.4,
@@ -77,6 +76,12 @@ def generate_states(freq_mhz,
             "x_max":max(x_levels)
         })
 
+    return rows, summary
+
+def generate_states(*args, **kwargs):
+    """Legacy DataFrame interface; core generation does not require pandas."""
+    import pandas as pd
+    rows, summary = generate_state_rows(*args, **kwargs)
     return pd.DataFrame(rows), pd.DataFrame(summary)
 
 def main():
@@ -112,3 +117,4 @@ def main():
 
 if __name__=="__main__":
     main()
+
