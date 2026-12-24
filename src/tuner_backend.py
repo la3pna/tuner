@@ -128,9 +128,13 @@ class TunerBackend:
         raise RuntimeError('Transport not open')
 
     def _read_nonempty_until(self, timeout_s: float) -> str:
-        deadline = time.time() + float(timeout_s)
-        while time.time() < deadline:
+        deadline = time.monotonic() + float(timeout_s)
+        while time.monotonic() < deadline:
             line = self._read_line_once()
+            # The TCP controller sends an unsolicited greeting on connect.
+            # It is not the response to the command we just transmitted.
+            if line.casefold().startswith("ok tuner ready (scpi-ish)"):
+                continue
             if line != '':
                 return line
         return ''
@@ -171,7 +175,13 @@ class TunerBackend:
         return set(parts)
 
     def idn(self) -> str:
-        return self.query('*IDN?')
+        answer = self.query('*IDN?')
+        if not answer:
+            raise TimeoutError("No *IDN? response (startup greeting is not identification)")
+        fields = [field.strip() for field in answer.split(",")]
+        if len(fields) != 4 or not all(fields):
+            raise RuntimeError(f"Unexpected *IDN? response: {answer!r}; expected manufacturer,model,serial,firmware")
+        return answer
 
     def stat_x(self) -> str:
         return self.query(':MOT:X:STAT?')

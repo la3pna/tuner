@@ -134,3 +134,8 @@ If the tuner TCP test fails with a correct IP, check the controller's port,
 network interface/subnet, firewall, and other clients occupying the
 controller. If TCP succeeds but IDN fails, examine the controller's
 response and configured EOL; the existing LF default is kept unchanged.
+
+The tuner TCP controller may greet new connections with
+`OK tuner ready (SCPI-ish). Type HELP or ?`. This confirms TCP connectivity,
+not an identification reply. The driver ignores that greeting and requires
+the documented four-field identification reply to `*IDN?` before motion.

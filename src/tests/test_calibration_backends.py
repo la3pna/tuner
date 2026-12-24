@@ -26,6 +26,33 @@ class BackendTests(unittest.TestCase):
         second.sendall(b"K\r\n")
         self.assertEqual(tuner._read_line_once(), "OK")
 
+    def test_tuner_idn_skips_greeting_without_consuming_next_reply(self):
+        first, second = socket.socketpair()
+        self.addCleanup(first.close)
+        self.addCleanup(second.close)
+        second.settimeout(.1)
+        with patch("tuner_backend.socket.create_connection", return_value=first):
+            tuner = TunerBackend(TunerConfig(mode="tcp", io_timeout_s=.001, query_timeout_s=.1))
+        self.addCleanup(tuner.close)
+        second.sendall(b"OK tuner ready (SCPI-ish). Type HELP or ?\r\n"
+                       b"Focus,304,TEST,1.0\r\n")
+        self.assertEqual(tuner.idn(), "Focus,304,TEST,1.0")
+        self.assertEqual(second.recv(1024), b"*IDN?\n")
+        second.sendall(b"OK\r\n")
+        tuner.home_all()
+        self.assertEqual(second.recv(1024), b":MOT:HOME:ALL\n")
+
+    def test_tuner_greeting_alone_is_not_a_successful_idn(self):
+        first, second = socket.socketpair()
+        self.addCleanup(first.close)
+        self.addCleanup(second.close)
+        with patch("tuner_backend.socket.create_connection", return_value=first):
+            tuner = TunerBackend(TunerConfig(mode="tcp", io_timeout_s=.001, query_timeout_s=.01))
+        self.addCleanup(tuner.close)
+        second.sendall(b"OK tuner ready (SCPI-ish). Type HELP or ?\n")
+        with self.assertRaisesRegex(TimeoutError, "No \\*IDN"):
+            tuner.idn()
+
     def test_connection_diagnostics_continue_after_tuner_timeout(self):
         vna = MagicMock()
         vna.idn.return_value = "LibreVNA"
