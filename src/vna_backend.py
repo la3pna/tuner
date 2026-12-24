@@ -98,10 +98,7 @@ class VnaBackend:
         self.scpi.close()
 
     def idn(self) -> str:
-        try:
-            return self.scpi.idn()
-        except Exception:
-            return ""
+        return self.scpi.idn()
 
     def _setup(self, f_hz: float):
         c = self.scpi

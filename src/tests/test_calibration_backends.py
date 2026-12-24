@@ -1,12 +1,15 @@
 import socket
 import unittest
-from unittest.mock import patch
+from unittest.mock import patch, MagicMock
 from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tuner_backend import TunerBackend, TunerConfig
 from vna_backend import VnaBackend, VnaConfig
+from local_calibration import test_connections as probe_connections, tuner_settings, vna_settings
+from config_loader import load_config
+SRC = Path(__file__).resolve().parents[1]
 
 
 class BackendTests(unittest.TestCase):
@@ -22,6 +25,38 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(tuner._read_line_once(), "")
         second.sendall(b"K\r\n")
         self.assertEqual(tuner._read_line_once(), "OK")
+
+    def test_connection_diagnostics_continue_after_tuner_timeout(self):
+        vna = MagicMock()
+        vna.idn.return_value = "LibreVNA"
+        log = []
+        with patch("local_calibration.TunerBackend", side_effect=TimeoutError("timed out")), \
+             patch("local_calibration.VnaBackend", return_value=vna), \
+             patch("local_calibration.socket.create_connection") as trace:
+            results = probe_connections(SRC/"config.json", "tuner1", notify=log.append)
+        self.assertEqual([ok for ok,_ in results], [False,True,True])
+        self.assertIn("192.168.1.181:12001", results[0][1])
+        self.assertIn("connect", results[0][1])
+        self.assertIn("timed out", results[0][1])
+        self.assertIn("127.0.0.1:19542", results[1][1])
+        trace.assert_called_once_with(("127.0.0.1",19001), timeout=3)
+        vna.close.assert_called_once()
+
+    def test_connection_diagnostics_distinguish_query_timeout_and_trace_failure(self):
+        tuner, vna = MagicMock(), MagicMock()
+        tuner.idn.return_value = "Focus"
+        vna.idn.side_effect = TimeoutError("timed out")
+        with patch("local_calibration.TunerBackend", return_value=tuner), \
+             patch("local_calibration.VnaBackend", return_value=vna), \
+             patch("local_calibration.socket.create_connection", side_effect=ConnectionRefusedError("refused")):
+            results = probe_connections(SRC/"config.json", "tuner2", notify=lambda _:None)
+        self.assertEqual([ok for ok,_ in results], [True,False,False])
+        self.assertIn("192.168.1.182:12001", results[0][1])
+        self.assertIn("*IDN?", results[1][1])
+        self.assertIn("19001", results[2][1])
+        tuner.home_all.assert_not_called()
+        tuner.close.assert_called_once()
+        vna.close.assert_called_once()
 
     def test_vna_rejects_mixed_sweep_and_uses_correct_grid(self):
         cfg=VnaConfig(points=3,span_hz=200000)

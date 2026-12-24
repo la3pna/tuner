@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 import re
+import socket
 import threading
 import time
 from contextlib import ExitStack
@@ -131,13 +132,13 @@ def make_plan(config_path, name, freqs, density="Standard"):
     return cfg, profile, plan, (xmin, xmax, ymin, ymax)
 
 
-def create_backends(cfg, profile, stack):
+def tuner_settings(profile):
     mode = profile.get("transport", "tcp").lower()
     if mode not in ("tcp", "serial"):
         raise ValueError("Unsupported tuner transport")
     conn = profile.get(mode, {})
     motion = profile.get("motion", {})
-    tuner = TunerBackend(TunerConfig(
+    return TunerConfig(
         mode=mode, host=conn.get("host", "127.0.0.1"),
         port=int(conn.get("port", 12001)) if mode == "tcp" else 12001,
         com=conn.get("port", "COM6") if mode == "serial" else "COM6",
@@ -148,20 +149,89 @@ def create_backends(cfg, profile, stack):
         motion_ok_timeout_s=float(motion.get("motion_ok_timeout_s", 300)),
         move_verify_retries=int(motion.get("move_verify_retries", 2)),
         retry_delay_s=float(motion.get("retry_delay_s", .2)),
-        post_home_delay_s=float(motion.get("post_home_delay_s", .1))))
-    stack.callback(tuner.close)
+        post_home_delay_s=float(motion.get("post_home_delay_s", .1)))
+
+
+def vna_settings(cfg):
     v = cfg["vna"]
     if not v.get("enabled", True):
         raise ValueError("VNA is disabled in configuration")
     scpi, m = v.get("scpi", {}), v.get("measure_one_point", {})
-    vna = VnaBackend(VnaConfig(
+    return VnaConfig(
         host=scpi.get("host", "127.0.0.1"), port=int(scpi.get("port", 19542)),
+        timeout_s=float(scpi.get("timeout_s", 2)),
         trace_port=int(scpi.get("trace_port", 19001)),
+        trace_timeout_s=float(scpi.get("trace_timeout_s", 3)),
         power_dbm=float(m.get("power_dbm", -10)), ifbw_hz=float(m.get("ifbw_hz", 10000)),
         avg=int(m.get("avg", 1)), span_hz=float(m.get("span_hz", 200000)),
-        points=int(m.get("points", 3)), sweep_timeout_s=float(m.get("sweep_timeout_s", 8))))
+        points=int(m.get("points", 3)), sweep_timeout_s=float(m.get("sweep_timeout_s", 8)))
+
+
+def tuner_endpoint(settings):
+    return (f"TCP {settings.host}:{settings.port}" if settings.mode == "tcp"
+            else f"serial {settings.com} @ {settings.baud}")
+
+
+def step(label, action):
+    try:
+        return action()
+    except Exception as exc:
+        raise RuntimeError(f"{label}: {type(exc).__name__}: {exc}") from exc
+
+
+def identify(label, device):
+    ident = step(f"{label} *IDN?", device.idn)
+    if not ident:
+        raise RuntimeError(f"{label} *IDN?: no reply")
+    return ident
+
+
+def create_backends(cfg, profile, stack):
+    tc, vc = tuner_settings(profile), vna_settings(cfg)
+    tuner = step(f"{profile['name']} connect ({tuner_endpoint(tc)})", lambda: TunerBackend(tc))
+    stack.callback(tuner.close)
+    vna = step(f"LibreVNA SCPI connect ({vc.host}:{vc.port})", lambda: VnaBackend(vc))
     stack.callback(vna.close)
     return tuner, vna
+
+
+def test_connections(config_path, name, *, notify=print):
+    """Independent no-motion probes; one failure does not hide the other devices."""
+    cfg = load_config(str(config_path))
+    profile = tuner_profile(cfg, name)
+    tc, vc = tuner_settings(profile), vna_settings(cfg)
+    results = []
+
+    def run(label, action):
+        notify(f"Testing {label}...")
+        try:
+            detail = action()
+            result = (True, f"PASS {label}: {detail}")
+        except Exception as exc:
+            result = (False, f"FAIL {label}: {type(exc).__name__}: {exc}")
+        results.append(result)
+        notify(result[1])
+
+    def probe_tuner():
+        with ExitStack() as stack:
+            tuner = step("connect", lambda: TunerBackend(tc))
+            stack.callback(tuner.close)
+            return identify("tuner", tuner)
+
+    def probe_vna():
+        with ExitStack() as stack:
+            vna = step("connect", lambda: VnaBackend(vc))
+            stack.callback(vna.close)
+            return identify("LibreVNA", vna)
+
+    def probe_trace():
+        with socket.create_connection((vc.host, vc.trace_port), timeout=vc.trace_timeout_s):
+            return "TCP port reachable (live S-parameter data not checked)"
+
+    run(f"{name} ({tuner_endpoint(tc)})", probe_tuner)
+    run(f"LibreVNA SCPI ({vc.host}:{vc.port})", probe_vna)
+    run(f"LibreVNA trace ({vc.host}:{vc.trace_port})", probe_trace)
+    return results
 
 
 def utc():
@@ -227,14 +297,14 @@ def characterize(config_path, name, dut_port, freqs, density="Standard", *,
         check()
         with ExitStack() as stack:
             tuner, vna = backend_factory(cfg, profile, stack)
-            manifest["tuner_idn"], manifest["vna_idn"] = tuner.idn(), vna.idn()
-            if not manifest["tuner_idn"] or not manifest["vna_idn"]:
-                raise RuntimeError("Missing instrument identification")
+            manifest["tuner_idn"] = identify(f"{name} ({tuner_endpoint(tuner_settings(profile))})", tuner)
+            vc = vna_settings(cfg)
+            manifest["vna_idn"] = identify(f"LibreVNA SCPI ({vc.host}:{vc.port})", vna)
             write_manifest(mp, manifest)
             check()
             notify({"type": "status", "message": "Homing tuner..."})
-            tuner.home_all()
-            if not tuner.is_homed():
+            step(f"{name} homing", tuner.home_all)
+            if not step(f"{name} homing status", tuner.is_homed):
                 raise RuntimeError("Tuner did not report both axes homed")
             for f, states in plan.items():
                 check()
@@ -248,13 +318,13 @@ def characterize(config_path, name, dut_port, freqs, density="Standard", *,
                     writer.writerow(HEADER)
                     for x, y in states:
                         check()
-                        xf = tuner.goto_x(x)
+                        xf = step(f"{name} X move to {x}", lambda: tuner.goto_x(x))
                         check()
-                        yf = tuner.goto_y(y)
+                        yf = step(f"{name} Y move to {y}", lambda: tuner.goto_y(y))
                         if (xf, yf) != (x, y):
                             raise RuntimeError("Tuner position verification failed")
                         check()
-                        picked, *sparams = vna.measure_s2p(f)
+                        picked, *sparams = step(f"LibreVNA S2P at {f} Hz, X={x}, Y={y}", lambda: vna.measure_s2p(f))
                         if not math.isfinite(picked) or abs(picked - f) > 1:
                             raise RuntimeError(f"VNA returned {picked} Hz, expected {f} Hz")
                         if len(sparams) != 4 or not all(math.isfinite(z.real) and math.isfinite(z.imag) for z in sparams):

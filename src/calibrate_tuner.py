@@ -4,7 +4,6 @@ from __future__ import annotations
 import argparse
 import queue
 import threading
-from contextlib import ExitStack
 from pathlib import Path
 try:
     import tkinter as tk
@@ -13,7 +12,7 @@ except ImportError:
     tk = None
 
 from local_calibration import (PRESET_MHZ, STATE_MODES, HISTORICAL_MODE, HISTORICAL_MHZ, Cancelled, characterize,
-    frequencies, make_plan, tuner_profile, create_backends)
+    frequencies, make_plan, test_connections)
 from config_loader import load_config
 
 
@@ -175,13 +174,9 @@ class CalibrationWindow:
         config,name=self.config.get(),self.tuner.get()
         self.status.set("Testing instrument identities (no motion)...")
         def task():
-            cfg=load_config(config)
-            with ExitStack() as stack:
-                tuner,vna=create_backends(cfg,tuner_profile(cfg,name),stack)
-                tid,vid=tuner.idn(),vna.idn()
-                if not tid or not vid:
-                    raise RuntimeError("Instrument did not return identification")
-                self.events.put({"type":"finished","message":f"Tuner: {tid} | VNA: {vid}"})
+            results=test_connections(config,name,notify=lambda message:self.events.put({"type":"diagnostic","message":message}))
+            passed=sum(ok for ok,_ in results)
+            self.events.put({"type":"finished","message":f"Connection checks: {passed}/{len(results)} passed. See log for details."})
         self.launch(task)
 
     def start(self):
@@ -247,6 +242,9 @@ class CalibrationWindow:
                     self.progress["value"]=100*e["done"]/e["total"]
                     remaining=e["elapsed"]/e["done"]*(e["total"]-e["done"])
                     self.status.set(f"{e['frequency']/1e6:g} MHz | {e['index']}/{e['count']} | Total {e['done']}/{e['total']} | ETA {remaining/60:.1f} min")
+                elif kind=="diagnostic":
+                    self.status.set(e["message"])
+                    self.add_log(e["message"])
                 elif kind=="status":
                     self.status.set(e["message"])
                 elif kind=="finished":
@@ -265,9 +263,15 @@ def main():
     ap.add_argument("--dut-port",type=int,choices=(1,2))
     ap.add_argument("--frequencies",default=PRESET_MHZ,help="MHz, comma-separated")
     ap.add_argument("--density",choices=STATE_MODES,default="Standard")
+    ap.add_argument("--test-connections",action="store_true",help="Test all configured endpoints independently, without motion")
     ap.add_argument("--plan",action="store_true",help="Show state counts without connecting")
     ap.add_argument("--confirm",action="store_true",help="Confirm physical setup and VNA calibration for headless operation")
     args=ap.parse_args()
+    if args.test_connections:
+        if not args.tuner:
+            ap.error("--test-connections requires --tuner")
+        results=test_connections(args.config,args.tuner)
+        raise SystemExit(0 if all(ok for ok,_ in results) else 1)
     if args.tuner or args.plan:
         if not args.tuner:
             ap.error("--tuner is required")

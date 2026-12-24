@@ -17,7 +17,7 @@ trace interface enabled (normally ports 19542 and 19001).
 7. Calibrate LibreVNA with SOLT over the required frequencies and the full small
    sweep around each point. Verify that calibration remains active when the VNA
    changes sweep range; do not change cables or adapters afterwards.
-8. Optionally test connections (identification only; no motion).
+8. Optionally test connections (independent tuner IDN, LibreVNA SCPI IDN and trace TCP port; no motion).
 9. Confirm travel limits and preparation, then start.
 
 Do not run the old tuner service, another calibration instance, or other
@@ -102,3 +102,35 @@ For 432, 434, 1296, 2304 MHz or any other frequency without an exact archived
 adaptive file, use the regular generated modes. The two alternative 1 GHz
 meshes and test mesh are archived but are not automatically selected.
 The regular Standard mode remains unchanged.
+
+
+## Diagnosing connection timeouts
+
+The supplied configuration uses tuner1 TCP 192.168.1.181:12001 and
+tuner2 TCP 192.168.1.182:12001. LibreVNA SCPI is 127.0.0.1:19542 and
+the VNA live data TCP port is 19001 by default.
+
+Use **Test connections** to check each endpoint independently or run:
+
+```sh
+python calibrate_tuner.py --tuner tuner1 --test-connections
+```
+
+The results distinguish connection errors from an instrument that accepts
+a connection but does not answer *IDN?. The trace check verifies TCP
+reachability only, not live data content. The diagnostic does not move the
+tuner or change the VNA sweep. Close the old tuner service and any serial
+or TCP console using these instruments before testing.
+
+On Windows PowerShell, for tuner1:
+
+```powershell
+Test-NetConnection 192.168.1.181 -Port 12001
+Test-NetConnection 127.0.0.1 -Port 19542
+Test-NetConnection 127.0.0.1 -Port 19001
+```
+
+If the tuner TCP test fails with a correct IP, check the controller's port,
+network interface/subnet, firewall, and other clients occupying the
+controller. If TCP succeeds but IDN fails, examine the controller's
+response and configured EOL; the existing LF default is kept unchanged.
