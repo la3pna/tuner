@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import socket
 import time
 from dataclasses import dataclass
@@ -97,10 +98,7 @@ class VnaBackend:
         self.scpi.close()
 
     def idn(self) -> str:
-        try:
-            return self.scpi.idn()
-        except Exception:
-            return ""
+        return self.scpi.idn()
 
     def _setup(self, f_hz: float):
         c = self.scpi
@@ -139,6 +137,7 @@ class VnaBackend:
             ts.drain(0.4)
 
             got: Dict[int, dict] = {}
+            started = False
             deadline = time.time() + self.cfg.sweep_timeout_s + 3
 
             while time.time() < deadline:
@@ -152,15 +151,25 @@ class VnaBackend:
                 except Exception:
                     continue
 
-                if not (start - 1e6 <= f <= stop + 1e6):
+                if not (0 <= pn < pts):
+                    continue
+                expected_f = start + pn * (stop - start) / (pts - 1) if pts > 1 else f_hz
+                if not math.isfinite(f) or abs(f - expected_f) > 1.0:
+                    got = {}
+                    started = False
                     continue
 
                 if pn == 0:
                     got = {}
+                    started = True
+                if not started or pn != len(got):
+                    got = {}
+                    started = False
+                    continue
 
                 got[pn] = j
 
-                if len(got) >= pts:
+                if len(got) == pts:
                     break
 
             if len(got) < pts:
@@ -179,3 +188,4 @@ class VnaBackend:
 
         finally:
             ts.close()
+

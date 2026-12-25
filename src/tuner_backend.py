@@ -55,6 +55,7 @@ class TunerBackend:
         self._sock: Optional[socket.socket] = None
         self._fh = None
         self._ser = None
+        self._rx = b""
         self.connect()
 
     def connect(self):
@@ -62,7 +63,7 @@ class TunerBackend:
         if self.cfg.mode == 'tcp':
             self._sock = socket.create_connection((self.cfg.host, self.cfg.port), timeout=self.cfg.query_timeout_s)
             self._sock.settimeout(self.cfg.io_timeout_s)
-            self._fh = self._sock.makefile('rwb', buffering=0)
+            self._rx = b""
         elif self.cfg.mode == 'serial':
             if serial is None:
                 raise RuntimeError('pyserial not installed (pip install pyserial)')
@@ -100,24 +101,40 @@ class TunerBackend:
 
     def _write_line(self, line: str):
         data = (line.strip() + self.cfg.eol).encode('ascii', errors='ignore')
-        if self._fh:
-            self._fh.write(data)
+        if self._sock:
+            self._sock.sendall(data)
         elif self._ser:
             self._ser.write(data)
         else:
             raise RuntimeError('Transport not open')
 
     def _read_line_once(self) -> str:
-        if self._fh:
-            return self._fh.readline().decode(errors='ignore').strip()
+        if self._sock:
+            # A motion OK may take far longer than one socket timeout.
+            # Keep partial lines across timeouts; socket.makefile objects
+            # become unusable after their first read timeout.
+            while b"\n" not in self._rx:
+                try:
+                    chunk = self._sock.recv(4096)
+                except socket.timeout:
+                    return ""
+                if not chunk:
+                    raise ConnectionError("Tuner TCP connection closed")
+                self._rx += chunk
+            line, self._rx = self._rx.split(b"\n", 1)
+            return line.decode(errors="ignore").strip()
         if self._ser:
             return self._ser.readline().decode(errors='ignore').strip()
         raise RuntimeError('Transport not open')
 
     def _read_nonempty_until(self, timeout_s: float) -> str:
-        deadline = time.time() + float(timeout_s)
-        while time.time() < deadline:
+        deadline = time.monotonic() + float(timeout_s)
+        while time.monotonic() < deadline:
             line = self._read_line_once()
+            # The TCP controller sends an unsolicited greeting on connect.
+            # It is not the response to the command we just transmitted.
+            if line.casefold().startswith("ok tuner ready (scpi-ish)"):
+                continue
             if line != '':
                 return line
         return ''
@@ -158,7 +175,13 @@ class TunerBackend:
         return set(parts)
 
     def idn(self) -> str:
-        return self.query('*IDN?')
+        answer = self.query('*IDN?')
+        if not answer:
+            raise TimeoutError("No *IDN? response (startup greeting is not identification)")
+        fields = [field.strip() for field in answer.split(",")]
+        if len(fields) != 4 or not all(fields):
+            raise RuntimeError(f"Unexpected *IDN? response: {answer!r}; expected manufacturer,model,serial,firmware")
+        return answer
 
     def stat_x(self) -> str:
         return self.query(':MOT:X:STAT?')
@@ -219,3 +242,4 @@ class TunerBackend:
             if k < attempts - 1:
                 time.sleep(self.cfg.retry_delay_s)
         raise RuntimeError(f'Y verify failed: target={target}, pos={last_pos} (attempts={attempts})')
+

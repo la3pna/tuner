@@ -1,5 +1,7 @@
 # CALIBRATION PROCEDURE – Focus Slide Screw Tuner
 
+**Recommended new workflow:** [Local calibration GUI](LOCAL_CALIBRATION.md). The procedure below documents the legacy service workflow.
+
 ## 1. Objective
 
 Measure full S2P for all X/Y states at a specific frequency and generate
@@ -72,3 +74,4 @@ Common frequencies:
 5760 MHz
 
 Calibrate only when mechanical or RF configuration changes.
+
